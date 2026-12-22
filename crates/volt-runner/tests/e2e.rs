@@ -277,9 +277,17 @@ async fn happy_path_push_telemetry_resume_and_self_delete() {
         assert_eq!(f["results_acked"], 5);
         assert_eq!(f["lost_results"], json!([]));
         assert!(f["cost_estimate"]["total"].as_f64().unwrap() > 0.0);
-        // 2 MiB resumed + engine + tuning (the 1 MiB pre-seeded part is not re-downloaded)
-        assert!(
-            f["bytes_downloaded"].as_u64().unwrap() < h.model_bytes.len() as u64 + 50 * 1024 * 1024
+        // 2 MiB resumed + engine + tuning (the 1 MiB pre-seeded part is not re-downloaded).
+        // Exact, from the served files: the debug mock-engine is ~4 MB on Windows but far
+        // larger on Linux (debug info), so a fixed bound does not work on both.
+        let src = h.dir.join("artifacts-src");
+        let served: u64 = [ENGINE_NAME, "model.bin", "tuning.tar.gz"]
+            .iter()
+            .map(|n| std::fs::metadata(src.join(n)).unwrap().len())
+            .sum();
+        assert_eq!(
+            f["bytes_downloaded"].as_u64().unwrap(),
+            served - 1024 * 1024
         );
     }
 
