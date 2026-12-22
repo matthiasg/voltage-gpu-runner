@@ -27,7 +27,9 @@ UV="$W/uv-x86_64-unknown-linux-gnu/uv"
 export UV_NO_CONFIG=1 UV_PYTHON_DOWNLOADS=automatic UV_CACHE_DIR="$W/cache"
 
 UV_PYTHON_BIN_DIR="$W/bin" "$UV" python install "$PY_REQUEST" --install-dir "$W/pythons"
-PYDIR=$(ls -d "$W"/pythons/cpython-3.12*-linux-x86_64-gnu | head -1)
+# the real directory (cpython-3.12.N-...), not uv's minor-version symlink (cpython-3.12-...)
+PYDIR=$(find "$W/pythons" -mindepth 1 -maxdepth 1 -type d -name 'cpython-3.12.*-linux-x86_64-gnu' | head -1)
+[ -n "$PYDIR" ] && [ ! -L "$PYDIR" ] || { echo "no CPython 3.12 directory in $W/pythons"; ls -l "$W/pythons"; exit 1; }
 rm -f "$PYDIR"/lib/python3.12/EXTERNALLY-MANAGED
 
 # Install into the interpreter where uv put it (uv resolves its paths from
@@ -37,6 +39,10 @@ rm -f "$PYDIR"/lib/python3.12/EXTERNALLY-MANAGED
 "$UV" pip install --python "$PYDIR/bin/python3" --require-hashes --no-deps --compile-bytecode -r "$W/requirements.txt"
 mkdir -p "$W/stage/$NAME"
 cp -a "$PYDIR" "$W/stage/$NAME/python"
+# every symlink in the copy must stay inside it
+if find "$W/stage/$NAME/python" -type l -lname '/*' | grep -q .; then
+  echo "absolute symlinks in the Python tree:"; find "$W/stage/$NAME/python" -type l -lname '/*' -ls; exit 1
+fi
 PY="$W/stage/$NAME/python/bin/python3"
 
 # relocation smoke test: move the tree, hide the original install, import
