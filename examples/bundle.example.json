@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "artifacts": [
+    {
+      "name": "llama-server",
+      "url": "https://artifacts.example/engines/llama-server-b0000-cuda",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "size": 123456789,
+      "executable": true
+    },
+    {
+      "name": "model.gguf",
+      "url": "https://artifacts.example/models/example-model-q4.gguf",
+      "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+      "size": 4500000000
+    },
+    {
+      "name": "tuning.tar.gz",
+      "url": "tuning.tar.gz",
+      "sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+      "size": 1048576,
+      "unpack": "tar.gz"
+    }
+  ],
+  "engine": {
+    "command": [
+      "{artifact:llama-server}",
+      "--host", "127.0.0.1",
+      "--port", "{port}",
+      "-m", "{artifact:model.gguf}",
+      "-ngl", "999",
+      "--parallel", "4"
+    ],
+    "env": { "TUNING_DIR": "{artifact:tuning.tar.gz}" },
+    "port": 0,
+    "health_url": "http://127.0.0.1:{port}/health",
+    "base_url": "http://127.0.0.1:{port}",
+    "startup_timeout": "20m"
+  }
+}

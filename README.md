@@ -1,0 +1,389 @@
+# voltage-gpu-runner
+
+`volt-runner` is a single static Linux binary that runs one batch job on a
+rented GPU machine (written for VoltageGPU confidential VMs, but it only
+needs Linux, an NVIDIA driver and outbound HTTPS). It does the whole job by
+itself and then deletes the machine:
+
+1. reads its configuration from environment variables (or an env file
+   delivered over SSH after attestation),
+2. downloads the engine binary, model weights and tuning files listed in a
+   bundle manifest, with resume and streaming SHA-256 + size verification,
+3. starts the engine (any OpenAI-compatible server, e.g. `llama-server`)
+   and waits until it is healthy,
+4. pulls work items from a hub, forwards each one to the local engine and
+   reports every result immediately, retrying until the hub acknowledges the
+   exact output hash,
+5. sends heartbeats with progress and a cost estimate,
+6. at the end sends a final report, wipes its work directory, and deletes
+   its own machine through the provider API.
+
+The runner contains no CUDA, vLLM or model code. Everything engine-specific
+is in the bundle manifest.
+
+Status: **v0.1**. Tested end to end against mocks on Windows; the static
+Linux build is produced but has not yet run on a real rented machine.
+
+## Lifecycle
+
+```
+start ──> telemetry probe (push or pull) ──> first heartbeat
+      ──> manifest ──> download + verify every artifact ──> unpack
+      ──> engine start ──> health OK
+      ──> job loop (next -> engine -> results -> ack) ... queue empty
+      ──> flush unacknowledged results ──> final report
+      ──> wipe WORK_DIR ──> drain telemetry ──> DELETE own pod
+      ──> (if delete fails) shutdown -h now
+```
+
+Every exit path goes through the same tail (final report -> wipe -> delete):
+
+| Trigger | Final `status` | Exit code |
+|---|---|---|
+| queue empty, all results acknowledged | `completed` | 0 |
+| queue empty, some results never acknowledged | `completed_with_lost_results` | 3 |
+| download / checksum / size / unpack / engine failure | `failed` | 1 |
+| `MAX_RUNTIME` reached | `max_runtime` | 1 |
+| no work for `IDLE_TIMEOUT` (hub answers "wait" or is unreachable) | `idle_timeout` | 1 |
+| SIGTERM / SIGINT (Ctrl+C on Windows) | `signal` | 1 |
+| hub replies `{"stop": true}` to a heartbeat | `hub_stop` | 1 |
+| invalid configuration | (no report) self-delete if `VOLTAGE_POD_ID` is set | 2 |
+
+On a hard stop (max runtime, signal, hub stop) in-flight engine requests are
+dropped; the hub is expected to re-queue items it handed out but never got a
+result for (lease timeout on the hub side).
+
+## Security model
+
+* **No secrets in the repository or in images.** The binary and the bundle
+  are public or at least non-secret; all credentials arrive at runtime.
+* **Configuration only after attestation.** The hub creates the VM, verifies
+  the confidential-computing attestation, and only then connects over SSH and
+  starts the runner with env vars, or with an env file that the runner
+  deletes after reading (`--consume-env-file`).
+* **Per-batch, short-lived tokens.** `RUNNER_TOKEN` should be valid for one
+  batch only and expire soon after `MAX_RUNTIME`. It is sent only to the hub's
+  own origins (`JOB_URL`, `BUNDLE`), never to third-party artifact hosts, and
+  it is removed from the engine's environment.
+* **Separate OTLP credential.** `OTEL_EXPORTER_OTLP_HEADERS` should carry a
+  per-batch ingest token that can only write telemetry, not the hub token.
+* **Pinned inputs.** Every artifact has a SHA-256 and size in the manifest;
+  `BUNDLE_SHA256` pins the manifest itself. Any mismatch aborts the run before
+  the engine starts, and the machine is deleted.
+* **Loopback only.** The pull-mode telemetry endpoint binds `127.0.0.1`
+  only and requires `RUNNER_TOKEN`. The engine should listen on `127.0.0.1`
+  too (the bind address is part of the manifest `command`, the runner does
+  not enforce it).
+* **Disk wipe.** At the end every file under `WORK_DIR` is overwritten with
+  zeros and deleted (best effort; on SSDs and copy-on-write volumes this is
+  not a guarantee, which is why the machine is also deleted).
+* **Self-delete.** The runner deletes its own pod through the provider API.
+  If that fails after retries and it runs as root on Linux, it powers off.
+  It never powers off when `DRY_RUN` is set, when `SHUTDOWN_FALLBACK=false`,
+  or when `VOLTAGE_POD_ID` is unknown.
+* **Provider-side backstop.** Do not rely on the runner alone: configure the
+  provider's hard stop / maximum lifetime for the pod, and let the hub alert
+  when heartbeats stop while the pod still exists.
+* Secrets never appear in `--check-config` output or logs (they print as
+  `<redacted>`).
+
+## Configuration
+
+All configuration comes from environment variables. With
+`--env-file PATH` the file is read first (`KEY=VALUE` lines, `#` comments,
+optional quotes, optional `export `); the process environment wins over the
+file. `--consume-env-file` deletes the file right after reading it.
+`--check-config` validates and prints the redacted configuration, then exits.
+
+Durations accept `90s`, `15m`, `2h 30m` or a plain number of seconds.
+
+### Hub and job
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `JOB_URL` | required | Hub base URL, e.g. `https://hub.example` |
+| `RUNNER_TOKEN` | required | Bearer token for the hub (per batch) |
+| `BATCH_ID` | required | Batch id, `[A-Za-z0-9._-]` |
+| `BUNDLE` | required | Manifest URL (fetched with the bearer token) or local path |
+| `BUNDLE_SHA256` | none | Expected SHA-256 of the manifest bytes |
+| `CONCURRENCY` | `1` | Parallel workers pulling items |
+| `ITEM_TIMEOUT` | `10m` | Timeout of one engine request |
+| `WORK_DIR` | `/var/lib/volt-runner` (Linux), `./volt-work` elsewhere | Downloads and engine working dir; wiped at the end |
+| `WIPE_MODE` | `overwrite` | `overwrite` (zeros, then delete), `delete`, `none` |
+
+### Limits, retries, heartbeat, cost
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `MAX_RUNTIME` | `6h` | Hard limit for the whole run |
+| `IDLE_TIMEOUT` | `15m` | End the run when no item arrived for this long |
+| `HEARTBEAT_INTERVAL` | `60s` | Heartbeat period (first one is sent at startup) |
+| `REPORT_RETRIES` | `5` | Retries per result after the first attempt |
+| `REPORT_BACKOFF_BASE` | `2s` | First retry delay, doubled each retry |
+| `REPORT_BACKOFF_MAX` | `120s` | Cap for one retry delay |
+| `REPORT_RETRY_BUDGET` | `10m` | Max total time a result may stay unacknowledged |
+| `HOURLY_PRICE` | none | Machine price per hour, enables cost estimates |
+| `HOURLY_PRICE_CURRENCY` | `USD` | Currency label for the estimates |
+
+### Telemetry
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | none | OTLP/HTTP base URL; `/v1/traces`, `/v1/logs`, `/v1/metrics` are appended. Unset = pull mode |
+| `OTEL_EXPORTER_OTLP_HEADERS` | none | `key=value,key2=value2`, values URL-encoded (`authorization=Bearer%20xyz`) |
+| `OTEL_EXPORTER_OTLP_PROTOCOL` | `http/protobuf` | `http/protobuf` or `http/json`; `grpc` is not implemented and falls back to `http/protobuf` |
+| `OTEL_SERVICE_NAME` | `voltage-gpu-runner` | `service.name` resource attribute |
+| `TELEMETRY_BUFFER_MB` | `64` | Pull-mode ring size; oldest batches are dropped (and counted) when full |
+| `TELEMETRY_PULL_PORT` | `4319` | Pull endpoint port on `127.0.0.1` (`0` = any free port, reported in heartbeats) |
+| `PULL_DRAIN_GRACE` | `120s` | In pull mode, how long to wait for the hub to fetch the remaining telemetry before deleting the machine |
+| `RUST_LOG` | `info` | Console log filter (stderr) |
+
+### Provider / self-delete
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `VOLTAGE_API_URL` | `https://api.voltagegpu.com` | Provider API base URL |
+| `VOLTAGE_API_KEY` | none | Sent as `X-API-Key` |
+| `VOLTAGE_POD_ID` | none | Pod to delete: `DELETE {VOLTAGE_API_URL}/api/volt/pods/{id}` |
+| `DRY_RUN` | `0` | Never call the provider API; log what would be deleted. An unparsable value counts as dry run |
+| `SHUTDOWN_FALLBACK` | `1` | Allow `shutdown -h now` (root, Linux) when the API delete fails |
+
+The delete call follows the provider's API documentation at the time of
+writing (`DELETE /api/volt/pods/{id}`, header `X-API-Key`). Any non-2xx answer
+(including 404) counts as failure, so a wrong pod id falls back to power-off.
+
+## Bundle manifest
+
+```json
+{
+  "schema": 1,
+  "artifacts": [
+    {"name": "llama-server", "url": "https://artifacts.example/llama-server",
+     "sha256": "<64 hex>", "size": 123456789, "executable": true},
+    {"name": "model.gguf", "url": "model.gguf", "sha256": "<64 hex>", "size": 4500000000},
+    {"name": "tuning.tar.gz", "url": "tuning.tar.gz", "sha256": "<64 hex>",
+     "size": 1048576, "unpack": "tar.gz"}
+  ],
+  "engine": {
+    "command": ["{artifact:llama-server}", "--host", "127.0.0.1", "--port", "{port}",
+                "-m", "{artifact:model.gguf}"],
+    "env": {"TUNING_DIR": "{artifact:tuning.tar.gz}"},
+    "port": 0,
+    "health_url": "http://127.0.0.1:{port}/health",
+    "base_url": "http://127.0.0.1:{port}",
+    "startup_timeout": "20m"
+  }
+}
+```
+
+* `name`: file name under `WORK_DIR/artifacts/`, `[A-Za-z0-9._-]` only.
+* `url`: absolute `http(s)` URL, or relative to the manifest URL.
+* Downloads go to `<name>.part` and resume with an HTTP `Range` request if a
+  partial file exists; the hash is computed while streaming. A body larger
+  than `size` is aborted immediately.
+* `unpack`: `tar` or `tar.gz`; extracted into `WORK_DIR/artifacts/<name>.d/`
+  (entries escaping that directory are rejected). `{artifact:<name>}` then
+  points to the directory.
+* `command` is an argv list, no shell. Placeholders: `{artifact:NAME}`,
+  `{port}`, `{work_dir}`, `{artifacts_dir}`. `port: 0` picks a free port.
+* Engine stdout/stderr lines are forwarded as log records (console and OTLP).
+
+A full example is in [`examples/bundle.example.json`](examples/bundle.example.json).
+
+## Hub protocol
+
+All calls are `POST {JOB_URL}/v1/runner/{BATCH_ID}/...` with
+`Authorization: Bearer {RUNNER_TOKEN}` and JSON bodies.
+
+### `next` - get one item
+
+Request: `{"runner_id": "<hex>", "worker": 0}`
+
+| Response | Meaning |
+|---|---|
+| `200` + item | process this item |
+| `204` (or `200` with empty body / `{}` / `null`) | queue finished for this runner |
+| `202`, `429`, `503` (+ optional `Retry-After` seconds) | nothing yet, ask again; counts towards `IDLE_TIMEOUT` |
+
+Item:
+
+```json
+{"id": "item-17", "kind": "chat", "request": {"model": "m", "messages": [...]}}
+```
+
+`kind`: `chat` (default, `/v1/chat/completions`), `completions`,
+`embeddings`, `rerank`; or give `"path": "/v1/..."` explicitly. `request` is
+forwarded unchanged except that `stream` is forced to `false`.
+
+### `results` - report one result
+
+```json
+{
+  "runner_id": "...", "item_id": "item-17",
+  "status": "ok", "engine_status": 200,
+  "output": "<raw engine response body as a string>",
+  "output_sha256": "<sha256 of the UTF-8 bytes of output>",
+  "error": null,
+  "usage": {"prompt_tokens": 12, "completion_tokens": 80, "total_tokens": 92},
+  "started_at_unix_ms": 1767225600000, "duration_ms": 950,
+  "cost_estimate": 0.00066
+}
+```
+
+`status` is `error` (with `error` set) when the engine returned non-2xx or
+was unreachable; that still counts as a result. The hub must answer, after
+it has stored the result durably:
+
+```json
+{"item_id": "item-17", "sha256": "<same output_sha256>"}
+```
+
+Anything else (non-2xx, other id, other hash) counts as not acknowledged:
+the result stays in memory and is retried with exponential backoff. After
+`REPORT_RETRIES` retries or `REPORT_RETRY_BUDGET` the result is logged as
+`RESULT LOST` and listed in the final report. Losing results is accepted;
+the machine is deleted anyway.
+
+Per-item `cost_estimate` = `HOURLY_PRICE x duration / 3600 / CONCURRENCY`
+(wall-clock attribution; the hub can re-attribute from `duration_ms` and
+token counts).
+
+### `heartbeat`
+
+Sent at startup and every `HEARTBEAT_INTERVAL`:
+
+```json
+{
+  "runner_id": "...", "batch_id": "...", "seq": 0, "version": "0.1.0",
+  "phase": "download", "telemetry_mode": "push", "telemetry_pull_addr": null,
+  "trace_id": "<32 hex>",
+  "items_done": 0, "items_failed": 0,
+  "results_acked": 0, "results_unacked": 0, "results_lost": 0,
+  "bytes_downloaded": 0, "elapsed_s": 0.01,
+  "cost_estimate": {"hourly_price": 2.5, "currency": "USD", "so_far": 0.0}
+}
+```
+
+`phase`: `starting`, `download`, `engine_start`, `running`, `engine_stop`,
+`reporting`, `final`. The reply may be `{"stop": true}` to end the run
+gracefully. The hub should alert when heartbeats stop while the pod still
+exists.
+
+### `final`
+
+```json
+{
+  "runner_id": "...", "batch_id": "...", "status": "completed", "reason": "completed",
+  "items_done": 5, "items_failed": 0, "results_acked": 5, "lost_results": [],
+  "bytes_downloaded": 4600000000, "started_at_unix_ms": 1767225600000,
+  "elapsed_s": 812.4,
+  "cost_estimate": {"hourly_price": 2.5, "currency": "USD", "total": 0.56},
+  "telemetry_mode": "push", "trace_id": "<32 hex>", "dry_run": false
+}
+```
+
+The cost estimate covers the runner's lifetime only; the hub adds the time
+between pod creation and runner start.
+
+## Telemetry modes
+
+The runner emits OTLP traces (one trace per run; spans `runner`, `download`,
+`download.artifact`, `verify`, `unpack`, `engine_start`, `item`, `report`,
+`final_report`, `wipe`, `delete`), logs (runner events and engine
+stdout/stderr) and metrics (`runner.heartbeat`, `runner.items_done`,
+`runner.items_failed`, `runner.bytes_downloaded`, `runner.results_unacked`,
+`runner.results_lost`, `runner.cost_estimate`). Resource attributes:
+`service.name`, `service.version`, `batch.id`, `runner.id`,
+`cloud.resource_id` (pod id).
+
+**Push** (preferred): at startup the runner sends one empty trace export to
+the endpoint. If it is accepted, telemetry is pushed as OTLP/HTTP
+(`application/x-protobuf`, or JSON with `http/json`) once per second.
+
+**Pull** (fallback): if the probe fails, no endpoint is configured, or a push
+fails twice in a row later (switch is one-way), batches are serialized as
+OTLP/JSON into a bounded in-memory ring (`TELEMETRY_BUFFER_MB`) and served on
+`127.0.0.1:TELEMETRY_PULL_PORT`:
+
+```
+GET /v1/telemetry?cursor=0&max=100
+Authorization: Bearer {RUNNER_TOKEN}
+
+{"next_cursor": 12, "dropped": 0, "pending": 12,
+ "batches": [{"seq": 0, "signal": "traces", "payload": {<ExportTraceServiceRequest as OTLP/JSON>}}, ...]}
+```
+
+Requesting with `cursor=N` acknowledges and frees all batches below `N`. The
+hub reaches the endpoint through an SSH tunnel
+(`ssh -L 4319:127.0.0.1:4319 ...`) and forwards each `payload` unchanged to
+its collector at `/v1/{signal}` with `Content-Type: application/json`. The
+mode and the pull address are in every heartbeat. Before deleting the machine
+the runner waits up to `PULL_DRAIN_GRACE` for the hub to fetch everything;
+the `delete` span itself can only be delivered in push mode.
+
+The runner uses the `opentelemetry-proto` message types directly instead of
+the OpenTelemetry SDK pipeline, so that push and pull share exactly the same
+records and the switch loses nothing.
+
+## Building
+
+Requirements: a recent stable Rust toolchain. No OpenSSL: TLS is rustls with
+`ring` and the bundled Mozilla root certificates (`webpki-roots`).
+
+```sh
+cargo build --release -p volt-runner
+cargo test --workspace          # unit + end-to-end tests against mocks
+```
+
+The end-to-end tests (`crates/volt-runner/tests/e2e.rs`) start an in-process
+mock hub, artifact server, OTLP collector and provider API, serve the
+`mock-engine` binary as a downloadable artifact and run the real
+`volt-runner` binary against them: happy path with resume, unpack, push
+telemetry and self-delete; wrong checksum; unacknowledged-result retries;
+lost results; pull mode with a dead collector plus `DRY_RUN`; idle timeout;
+max runtime; hub stop; env file handling.
+
+### Static Linux binary (from any host)
+
+Using [cargo-zigbuild](https://github.com/rust-cross/cargo-zigbuild) and
+[Zig](https://ziglang.org) as the cross linker:
+
+```sh
+rustup target add x86_64-unknown-linux-musl
+cargo install cargo-zigbuild
+# zig must be on PATH
+cargo zigbuild --release -p volt-runner --target x86_64-unknown-linux-musl
+# -> target/x86_64-unknown-linux-musl/release/volt-runner (static, stripped)
+```
+
+On Linux, `cargo build --release --target x86_64-unknown-linux-musl` with
+`musl-tools` installed works as well.
+
+### Mock stack for manual testing
+
+```sh
+cargo build -p mock-services
+target/debug/mock-hub --engine target/debug/mock-engine --model <any file>
+# prints the env vars to start volt-runner with (DRY_RUN=1)
+```
+
+## Workspace layout
+
+```
+crates/volt-runner      the runner (binary + library)
+crates/mock-services    mock hub, mock OpenAI engine, mock OTLP collector,
+                        mock provider API (library + mock-hub, mock-engine binaries)
+examples/               example manifest and env file (placeholders only)
+```
+
+## License
+
+Licensed under either of
+
+* Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
+* MIT license ([LICENSE-MIT](LICENSE-MIT))
+
+at your option. Unless you explicitly state otherwise, any contribution
+intentionally submitted for inclusion in the work by you, as defined in the
+Apache-2.0 license, shall be dual licensed as above, without any additional
+terms or conditions.

@@ -1,0 +1,38 @@
+[package]
+name = "volt-runner"
+description = "Self-contained batch runner for rented confidential GPU machines: download, verify, serve, report, wipe, self-delete."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "volt-runner"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+axum.workspace = true
+bytes.workspace = true
+clap.workspace = true
+flate2.workspace = true
+futures-util.workspace = true
+hex.workspace = true
+humantime.workspace = true
+opentelemetry-proto.workspace = true
+prost.workspace = true
+rand.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tar.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+mock-services = { path = "../mock-services" }

@@ -1,0 +1,6 @@
+/target
+*.env
+!examples/*.env.example
+volt-work/
+volt-work-dev/
+mock-hub-data/
