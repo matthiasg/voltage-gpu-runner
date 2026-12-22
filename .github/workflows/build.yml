@@ -1,0 +1,227 @@
+name: build
+
+# Compile-only CI on GitHub-hosted ubuntu-24.04 runners (no GPU): the runner binary,
+# the engines from their pinned submodules, Basalt's Python runtime, and a rendered
+# catalog. A tag v* additionally creates a GitHub release with every file attached.
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  runner:
+    name: volt-runner (static musl)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: runner-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: runner-${{ runner.os }}-
+      - name: Toolchain
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends musl-tools
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt --target x86_64-unknown-linux-musl
+          rustup default stable
+          rustc --version
+      - name: fmt
+        run: cargo fmt --all -- --check
+      - name: clippy
+        run: cargo clippy -j 4 --workspace --all-targets --locked -- -D warnings
+      - name: test
+        run: cargo test -j 4 --workspace --locked
+      - name: Static release build
+        env:
+          RUSTFLAGS: -C target-cpu=x86-64-v3
+        run: |
+          start=$(date +%s)
+          cargo build -j 4 --release --locked -p volt-runner --target x86_64-unknown-linux-musl
+          bin=target/x86_64-unknown-linux-musl/release/volt-runner
+          file "$bin"
+          file "$bin" | grep -Eq "static(ally linked|-pie)"
+          ver=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          mkdir -p out
+          cp "$bin" out/volt-runner-x86_64-linux-musl
+          {
+            echo "component: volt-runner ${ver}"
+            echo "commit: ${GITHUB_SHA}"
+            echo "target: x86_64-unknown-linux-musl (static)"
+            echo "rustflags: ${RUSTFLAGS}"
+            echo "profile: release (lto, codegen-units=1, opt-level=z, strip, panic=unwind)"
+            echo "rustc: $(rustc --version)"
+            echo "build_seconds: $(( $(date +%s) - start ))"
+          } > out/volt-runner-x86_64-linux-musl.BUILDINFO
+          (cd out && sha256sum volt-runner-x86_64-linux-musl > volt-runner-x86_64-linux-musl.sha256)
+          ls -l out; cat out/*.BUILDINFO out/*.sha256
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: volt-runner
+          path: out/*
+          if-no-files-found: error
+          retention-days: 14
+
+  basalt:
+    name: Basalt (sm_120, x86-64-v4)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Submodule engines/basalt
+        run: git submodule update --init --depth 1 engines/basalt
+      - name: Free disk space
+        run: ci/free-disk.sh
+      - name: CUDA 13.0.2 (minimal)
+        run: ci/install-cuda.sh
+      - uses: hendrikmuhs/ccache-action@e91f31892a1d1b8c44424b1a94c0b7f52d337168 # v1.2.26
+        with:
+          install: detect
+          key: basalt-sm120-x86-64-v4
+          max-size: 2G
+          save: ${{ github.event_name != 'pull_request' }}
+      - name: Build and package
+        env:
+          JOBS: "4"
+        run: ci/build-basalt.sh out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: basalt
+          path: out/*
+          if-no-files-found: error
+          retention-days: 14
+
+  basalt-python:
+    name: Basalt Python runtime
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Submodule engines/basalt
+        run: git submodule update --init --depth 1 engines/basalt
+      - name: Build and package
+        run: ci/build-basalt-python.sh out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: basalt-python
+          path: out/*
+          if-no-files-found: error
+          retention-days: 14
+
+  perence:
+    name: Perence (sm_120a, x86-64-v4, experimental)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Submodule engines/perence
+        run: git submodule update --init --depth 1 engines/perence
+      - name: Free disk space
+        run: ci/free-disk.sh
+      - name: CUDA 13.0.2 (minimal)
+        run: ci/install-cuda.sh
+      - name: Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            engines/perence/target
+          key: perence-${{ hashFiles('.gitmodules') }}-${{ github.sha }}
+          restore-keys: perence-
+      - name: Build and package
+        env:
+          JOBS: "4"
+        run: ci/build-perence.sh out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: perence
+          path: out/*
+          if-no-files-found: error
+          retention-days: 14
+
+  catalog:
+    name: Catalog
+    needs: [runner, basalt, basalt-python, perence]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Render catalog and SHA256SUMS
+        run: |
+          ls -l dist
+          tag="${GITHUB_REF_NAME}"
+          allow=""
+          if [[ "${GITHUB_REF}" != refs/tags/v* ]]; then
+            tag="untagged-${GITHUB_SHA::12}"
+            # a failed engine job must not hide the others' results on non-release runs
+            allow="--allow-missing"
+          fi
+          python3 ci/render_catalog.py --template catalog.json --dist dist $allow \
+            --base-url "https://github.com/${GITHUB_REPOSITORY}/releases/download/${tag}" --out dist/catalog.json
+          (cd dist && rm -f ./*.sha256 && sha256sum -- * > SHA256SUMS && cat SHA256SUMS)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: catalog
+          path: |
+            dist/catalog.json
+            dist/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    name: Release (tags v* only)
+    needs: [catalog]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Create the release with every file
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cd dist
+          rm -f ./*.sha256
+          sha256sum -c SHA256SUMS
+          gh release create "${GITHUB_REF_NAME}" ./* --repo "${GITHUB_REPOSITORY}" --verify-tag \
+            --title "${GITHUB_REF_NAME}" --notes "Engines, runner and catalog built by CI from the pinned submodules. Verify with SHA256SUMS; start runs with CATALOG=https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/catalog.json and CATALOG_SHA256=<sha256 of that file>."
