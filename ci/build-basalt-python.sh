@@ -28,17 +28,23 @@ export UV_NO_CONFIG=1 UV_PYTHON_DOWNLOADS=automatic UV_CACHE_DIR="$W/cache"
 
 UV_PYTHON_BIN_DIR="$W/bin" "$UV" python install "$PY_REQUEST" --install-dir "$W/pythons"
 PYDIR=$(ls -d "$W"/pythons/cpython-3.12*-linux-x86_64-gnu | head -1)
+rm -f "$PYDIR"/lib/python3.12/EXTERNALLY-MANAGED
+
+# Install into the interpreter where uv put it (uv resolves its paths from
+# there), then copy the finished tree; the smoke test below proves the copy runs
+# from anywhere.
+(cd "$SRC" && "$UV" export --frozen --no-dev --no-emit-project --format requirements-txt -o "$W/requirements.txt")
+"$UV" pip install --python "$PYDIR/bin/python3" --require-hashes --no-deps --compile-bytecode -r "$W/requirements.txt"
 mkdir -p "$W/stage/$NAME"
 cp -a "$PYDIR" "$W/stage/$NAME/python"
 PY="$W/stage/$NAME/python/bin/python3"
-rm -f "$W/stage/$NAME/python/lib/python3.12/EXTERNALLY-MANAGED"
 
-(cd "$SRC" && "$UV" export --frozen --no-dev --no-emit-project --format requirements-txt -o "$W/requirements.txt")
-"$UV" pip install --python "$PY" --require-hashes --no-deps --compile-bytecode -r "$W/requirements.txt"
-
-# relocation smoke test: move the tree, import everything the server needs
+# relocation smoke test: move the tree, hide the original install, import
+# everything the server needs
 mv "$W/stage/$NAME" "$W/moved"
+mv "$W/pythons" "$W/pythons.hidden"
 "$W/moved/python/bin/python3" -I -c "import numpy, jinja2, markupsafe, regex, yaml, tqdm, PIL, pypdf, psutil, sys; print('python ok', sys.version.split()[0], sys.prefix)"
+mv "$W/pythons.hidden" "$W/pythons"
 mv "$W/moved" "$W/stage/$NAME"
 
 {
