@@ -1,0 +1,6 @@
+[submodule "engines/basalt"]
+	path = engines/basalt
+	url = https://github.com/jesdga95/basalt.git
+[submodule "engines/perence"]
+	path = engines/perence
+	url = https://github.com/PcificLtd/perence.git
