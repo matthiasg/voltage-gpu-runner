@@ -1,0 +1,510 @@
+{
+  "schema": 1,
+  "description": "voltage-gpu-runner model catalog. This file in the repository is the template: entries built by CI have sha256/size null and a {release} URL; the catalog.json attached to a release has them filled in. Weights, cuBLAS and the official Basalt archive are pinned here already.",
+  "engines": {
+    "basalt": {
+      "version": "0.10.0",
+      "source": {
+        "repo": "https://github.com/jesdga95/basalt",
+        "commit": "a4cfc94f798402d9895a55a68fdd3fafcc6ec429"
+      },
+      "min_driver": "580.95.05",
+      "bad_drivers": [
+        {
+          "min": "615",
+          "below": "615.71.09",
+          "reason": "Basalt docs: on Linux, 615 builds before 615.71.09 make every reply loop endlessly"
+        }
+      ],
+      "compute_caps": [
+        "12.0"
+      ],
+      "needs_cublas": true,
+      "support": [
+        {
+          "name": "basalt-0.10.0-python-linux-x64.tar.gz",
+          "url": "{release}/basalt-0.10.0-python-linux-x64.tar.gz",
+          "sha256": null,
+          "size": null,
+          "unpack": "tar.gz",
+          "unpacked_size": 629145600
+        }
+      ],
+      "vars": {
+        "python": "{artifact:basalt-0.10.0-python-linux-x64.tar.gz}/basalt-0.10.0-python-linux-x64/python/bin/python3"
+      },
+      "builds": [
+        {
+          "id": "sm120-x86-64-v4",
+          "cpu_flags": [
+            "avx512f",
+            "avx512bw",
+            "avx512vl"
+          ],
+          "artifact": {
+            "name": "basalt-0.10.0-sm120-x86-64-v4-linux-x64.tar.gz",
+            "url": "{release}/basalt-0.10.0-sm120-x86-64-v4-linux-x64.tar.gz",
+            "sha256": null,
+            "size": null,
+            "unpack": "tar.gz",
+            "unpacked_size": 1073741824
+          },
+          "vars": {
+            "engine_root": "{artifact:basalt-0.10.0-sm120-x86-64-v4-linux-x64.tar.gz}/basalt-0.10.0-sm120-x86-64-v4-linux-x64"
+          }
+        },
+        {
+          "id": "official-linux-x64",
+          "fallback": true,
+          "artifact": {
+            "name": "basalt-v0.10.0-linux-x64.tar.gz",
+            "url": "https://github.com/jesdga95/basalt/releases/download/v0.10.0/basalt-v0.10.0-linux-x64.tar.gz",
+            "sha256": "9770620da927d1cb6e6d3e0a5235f04f3cd12d49457ae837060ded0833251392",
+            "size": 102612356,
+            "unpack": "tar.gz",
+            "unpacked_size": 1073741824
+          },
+          "vars": {
+            "engine_root": "{artifact:basalt-v0.10.0-linux-x64.tar.gz}/basalt-v0.10.0-linux-x64"
+          }
+        }
+      ]
+    },
+    "perence": {
+      "version": "0.1.0+0a29cc6",
+      "experimental": true,
+      "source": {
+        "repo": "https://github.com/PcificLtd/perence",
+        "commit": "0a29cc6e837d51fd14b3b8f6d7b83b3d9e59a2b2"
+      },
+      "min_driver": "580.95.05",
+      "compute_caps": [
+        "12.0"
+      ],
+      "needs_cublas": true,
+      "builds": [
+        {
+          "id": "sm120a-x86-64-v4",
+          "cpu_flags": [
+            "avx512f",
+            "avx512bw",
+            "avx512vl"
+          ],
+          "artifact": {
+            "name": "perence-0a29cc6-sm120a-x86-64-v4-linux-x64.tar.gz",
+            "url": "{release}/perence-0a29cc6-sm120a-x86-64-v4-linux-x64.tar.gz",
+            "sha256": null,
+            "size": null,
+            "unpack": "tar.gz",
+            "unpacked_size": 209715200
+          },
+          "vars": {
+            "engine_root": "{artifact:perence-0a29cc6-sm120a-x86-64-v4-linux-x64.tar.gz}/perence-0a29cc6-sm120a-x86-64-v4-linux-x64"
+          }
+        }
+      ]
+    }
+  },
+  "cublas": {
+    "version": "13.1.0.3",
+    "libs": [
+      "libcublas.so.13",
+      "libcublasLt.so.13"
+    ],
+    "artifact": {
+      "name": "libcublas-linux-x86_64-13.1.0.3-archive.tar.xz",
+      "url": "https://developer.download.nvidia.com/compute/cuda/redist/libcublas/linux-x86_64/libcublas-linux-x86_64-13.1.0.3-archive.tar.xz",
+      "sha256": "88bc951efd906032a371153ca61975e0d9c4761e4012169169a6b3a47931606e",
+      "size": 838952932,
+      "unpack": "tar.xz",
+      "unpacked_size": 6442450944
+    },
+    "lib_dir": "libcublas-linux-x86_64-13.1.0.3-archive/lib"
+  },
+  "models": {
+    "nano": {
+      "description": "Mistral 5 Nano Preview (95B-A7B, MXFP4, text+images) on Basalt; pack jesdga/Mistral-5-Nano-Basalt. Licence: Mistral 5 Ecosystem Open-Weight License (commercial terms apply).",
+      "engine": "basalt",
+      "engine_version": "0.10.0",
+      "min_vram_mib": 81920,
+      "weights": [
+        {
+          "name": "Mistral-5-Nano-Preview-MXFP4.basalt",
+          "url": "https://huggingface.co/jesdga/Mistral-5-Nano-Basalt/resolve/3a5683425369909fd2b9cb48fb8793567c6e156b/Mistral-5-Nano-Preview-MXFP4.basalt",
+          "sha256": "a4112e8130f4ac34979a4e3b41ef93327786e5cb85a8ccc64d8a25a653fcc200",
+          "size": 59214119810
+        }
+      ],
+      "concurrency": 8,
+      "serve": {
+        "command": [
+          "{var:engine_root}/bin/basalt",
+          "serve",
+          "--config",
+          "{file:basalt_config.json}",
+          "--python",
+          "{var:python}"
+        ],
+        "env": {
+          "HOME": "{work_dir}"
+        },
+        "port": 0,
+        "health_url": "http://127.0.0.1:{port}/health",
+        "base_url": "http://127.0.0.1:{port}",
+        "startup_timeout": "30m",
+        "files": [
+          {
+            "name": "basalt_config.json",
+            "content": {
+              "version": 2,
+              "models": [
+                {
+                  "model": "{artifact:Mistral-5-Nano-Preview-MXFP4.basalt}",
+                  "alias": "nano",
+                  "gpu": 0,
+                  "kv": "int8",
+                  "vision": "dynamic",
+                  "max-context": 131072,
+                  "max-running": 8
+                }
+              ],
+              "server": {
+                "host": "127.0.0.1",
+                "port": "{port}",
+                "health-loading": "503"
+              }
+            }
+          }
+        ]
+      }
+    },
+    "muse": {
+      "description": "Muse Glimmer 1.5 30B (dense, NVFP4, DFlash 2 drafter, text+images) on Basalt; pack jesdga/Muse-Glimmer-1.5-Basalt. Apache-2.0.",
+      "engine": "basalt",
+      "engine_version": "0.10.0",
+      "min_vram_mib": 30000,
+      "weights": [
+        {
+          "name": "Muse-Glimmer-1.5-30B-NVFP4.basalt",
+          "url": "https://huggingface.co/jesdga/Muse-Glimmer-1.5-Basalt/resolve/cc9927ff66a17699b784c3840ca2537e61a841d3/Muse-Glimmer-1.5-30B-NVFP4.basalt",
+          "sha256": "81e22de281e86879333edc91f5a0b1c9e0bbd98c58f9a6da013921260cab385e",
+          "size": 19307681408
+        }
+      ],
+      "concurrency": 8,
+      "serve": {
+        "command": [
+          "{var:engine_root}/bin/basalt",
+          "serve",
+          "--config",
+          "{file:basalt_config.json}",
+          "--python",
+          "{var:python}"
+        ],
+        "env": {
+          "HOME": "{work_dir}"
+        },
+        "port": 0,
+        "health_url": "http://127.0.0.1:{port}/health",
+        "base_url": "http://127.0.0.1:{port}",
+        "startup_timeout": "30m",
+        "files": [
+          {
+            "name": "basalt_config.json",
+            "content": {
+              "version": 2,
+              "models": [
+                {
+                  "model": "{artifact:Muse-Glimmer-1.5-30B-NVFP4.basalt}",
+                  "alias": "muse",
+                  "gpu": 0,
+                  "kv": "int8",
+                  "vision": "dynamic",
+                  "max-context": 131072,
+                  "max-running": 8
+                }
+              ],
+              "server": {
+                "host": "127.0.0.1",
+                "port": "{port}",
+                "health-loading": "503"
+              }
+            }
+          }
+        ]
+      }
+    },
+    "qwen4-perence": {
+      "description": "EXPERIMENTAL: Qwen4-35B-A3B NVFP4 + DFlash2 drafter on upstream Perence 0a29cc6 (no local patches); weights RadixArk/Qwen4-35B-A3B-NVFP4 and -Dflash2. Apache-2.0.",
+      "engine": "perence",
+      "engine_version": "0.1.0+0a29cc6",
+      "experimental": true,
+      "min_vram_mib": 32000,
+      "weights": [
+        {
+          "name": "LICENSE",
+          "url": "https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4/resolve/b5e5f103d0413640b83981af5b9cb932fd0e6d53/LICENSE",
+          "sha256": "bbedc3fda3305820b977265f01b8619d87570a6739de3a5582c3464840f1e57a",
+          "size": 11544,
+          "dir": "qwen4-35b-a3b-nvfp4"
+        },
+        {
+          "name": "config.json",
+          "url": "https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4/resolve/b5e5f103d0413640b83981af5b9cb932fd0e6d53/config.json",
+          "sha256": "a8ef46632c62dbc4a69372d806da844df0a7add1da899a8c9d4b973666f684e7",
+          "size": 26083,
+          "dir": "qwen4-35b-a3b-nvfp4"
+        },
+        {
+          "name": "configuration.json",
+          "url": "https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4/resolve/b5e5f103d0413640b83981af5b9cb932fd0e6d53/configuration.json",
+          "sha256": "8fa209ef18ac53dea0c47cf8d6f4e92c907565a4971bee413c1772e314a251fa",
+          "size": 29,
+          "dir": "qwen4-35b-a3b-nvfp4"
+        },
+        {
+          "name": "encoding_qwen4.py",
+          "url": "https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4/resolve/b5e5f103d0413640b83981af5b9cb932fd0e6d53/encoding_qwen4.py",
+          "sha256": "65b904c1196040fce39387469b9c94a80d005a031eef441fdcdc282f2ee50ad7",
+          "size": 32745,
+          "dir": "qwen4-35b-a3b-nvfp4"
+        },
+        {
+          "name": "generation_config.json",
+          "url": "https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4/resolve/b5e5f103d0413640b83981af5b9cb932fd0e6d53/generation_config.json",
+          "sha256": "fd7aeda4b1c5c23c80381ab32a06bde66a1da9a0266a3ae75eff7395c83a09fc",
+          "size": 201,
+          "dir": "qwen4-35b-a3b-nvfp4"
+        },
+        {
+          "name": "hf_quant_config.json",
+          "url": "https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4/resolve/b5e5f103d0413640b83981af5b9cb932fd0e6d53/hf_quant_config.json",
+          "sha256": "dacf3dea8f63a9bc102a4b87368266b19af6a5d1a15284921ce8e1f2902fe228",
+          "size": 19278,
+          "dir": "qwen4-35b-a3b-nvfp4"
+        },
+        {
+          "name": "model-00001-of-00011.safetensors",
+          "url": "https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4/resolve/b5e5f103d0413640b83981af5b9cb932fd0e6d53/model-00001-of-00011.safetensors",
+          "sha256": "566336d97ebfd9aeb83093cf024d40a73240790201dc6c4010e3aa442f189f63",
+          "size": 4320101152,
+          "dir": "qwen4-35b-a3b-nvfp4"
+        },
+        {
+          "name": "model-00002-of-00011.safetensors",
+          "url": "https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4/resolve/b5e5f103d0413640b83981af5b9cb932fd0e6d53/model-00002-of-00011.safetensors",
+          "sha256": "8cb0444328c504137fca8ade50c3b4a9f6220cdd94c4a41e25a0bd77d30d5ab5",
+          "size": 4320101160,
+          "dir": "qwen4-35b-a3b-nvfp4"
+        },
+        {
+          "name": "model-00003-of-00011.safetensors",
+          "url": "https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4/resolve/b5e5f103d0413640b83981af5b9cb932fd0e6d53/model-00003-of-00011.safetensors",
+          "sha256": "af172e98b6e71431dcaf0ce3c54c418af3b5771703d15d6bb11c19e52de9d35a",
+          "size": 4320101160,
+          "dir": "qwen4-35b-a3b-nvfp4"
+        },
+        {
+          "name": "model-00004-of-00011.safetensors",
+          "url": "https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4/resolve/b5e5f103d0413640b83981af5b9cb932fd0e6d53/model-00004-of-00011.safetensors",
+          "sha256": "082608a9178ef1ef898637e4efcdf538db94a22257f704cc9d359254e13950f3",
+          "size": 4320101168,
+          "dir": "qwen4-35b-a3b-nvfp4"
+        },
+        {
+          "name": "model-00005-of-00011.safetensors",
+          "url": "https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4/resolve/b5e5f103d0413640b83981af5b9cb932fd0e6d53/model-00005-of-00011.safetensors",
+          "sha256": "8fbb9547980711d6650a4711561d72df9495c657912726d5c567cf24070a970b",
+          "size": 3200074952,
+          "dir": "qwen4-35b-a3b-nvfp4"
+        },
+        {
+          "name": "model-00006-of-00011.safetensors",
+          "url": "https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4/resolve/b5e5f103d0413640b83981af5b9cb932fd0e6d53/model-00006-of-00011.safetensors",
+          "sha256": "ffb28872f4e6b7ded5d607543b3efe7a2e4227997cd6688b8d3a22da18c4899f",
+          "size": 5001858732,
+          "dir": "qwen4-35b-a3b-nvfp4"
+        },
+        {
+          "name": "model-00007-of-00011.safetensors",
+          "url": "https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4/resolve/b5e5f103d0413640b83981af5b9cb932fd0e6d53/model-00007-of-00011.safetensors",
+          "sha256": "a9c6ee89bdf9226257a667c6dde66d8a9ae981f1ae8282a8c8937439642b5bd3",
+          "size": 5003655704,
+          "dir": "qwen4-35b-a3b-nvfp4"
+        },
+        {
+          "name": "model-00008-of-00011.safetensors",
+          "url": "https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4/resolve/b5e5f103d0413640b83981af5b9cb932fd0e6d53/model-00008-of-00011.safetensors",
+          "sha256": "44312db528b88f06f84f33a2b18a5c8635ecbfa9d56fbfb10ab4474d2564239d",
+          "size": 4985053736,
+          "dir": "qwen4-35b-a3b-nvfp4"
+        },
+        {
+          "name": "model-00009-of-00011.safetensors",
+          "url": "https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4/resolve/b5e5f103d0413640b83981af5b9cb932fd0e6d53/model-00009-of-00011.safetensors",
+          "sha256": "268bd47f06b70c160ecd70a151e2ed5cc18c30af3c3b3f939b7841445fc8a307",
+          "size": 5003360472,
+          "dir": "qwen4-35b-a3b-nvfp4"
+        },
+        {
+          "name": "model-00010-of-00011.safetensors",
+          "url": "https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4/resolve/b5e5f103d0413640b83981af5b9cb932fd0e6d53/model-00010-of-00011.safetensors",
+          "sha256": "090252248c2837f16c172572f091256ec74f6af20f6911c111b66f9273f3168e",
+          "size": 4783456968,
+          "dir": "qwen4-35b-a3b-nvfp4"
+        },
+        {
+          "name": "model-00011-of-00011.safetensors",
+          "url": "https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4/resolve/b5e5f103d0413640b83981af5b9cb932fd0e6d53/model-00011-of-00011.safetensors",
+          "sha256": "367f88bb517355a26207ba4414cec3eca215340f5c0816bf7f2e21a9f29dade5",
+          "size": 1620050576,
+          "dir": "qwen4-35b-a3b-nvfp4"
+        },
+        {
+          "name": "model.safetensors.index.json",
+          "url": "https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4/resolve/b5e5f103d0413640b83981af5b9cb932fd0e6d53/model.safetensors.index.json",
+          "sha256": "d9a3a102b669ec1be69fb9fd532e4f8dab63a6505240c677ae3a276ab215294c",
+          "size": 13708825,
+          "dir": "qwen4-35b-a3b-nvfp4"
+        },
+        {
+          "name": "preprocessor_config.json",
+          "url": "https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4/resolve/b5e5f103d0413640b83981af5b9cb932fd0e6d53/preprocessor_config.json",
+          "sha256": "87f21cf5bc2c54d3932ae6f9c1a7a7bae4fa08f622a78b92242ff291f1aaad3b",
+          "size": 476,
+          "dir": "qwen4-35b-a3b-nvfp4"
+        },
+        {
+          "name": "processing_qwen4.py",
+          "url": "https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4/resolve/b5e5f103d0413640b83981af5b9cb932fd0e6d53/processing_qwen4.py",
+          "sha256": "8dc71255f89c3011b1b5ff58fc273b924c758a7cc08b80655a319d41b582bef8",
+          "size": 31336,
+          "dir": "qwen4-35b-a3b-nvfp4"
+        },
+        {
+          "name": "processor_config.json",
+          "url": "https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4/resolve/b5e5f103d0413640b83981af5b9cb932fd0e6d53/processor_config.json",
+          "sha256": "7d9a7834fe6f1b1510142f99002d51cef1654761976925642f08997b4dc276af",
+          "size": 132,
+          "dir": "qwen4-35b-a3b-nvfp4"
+        },
+        {
+          "name": "qwen4_detector.py",
+          "url": "https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4/resolve/b5e5f103d0413640b83981af5b9cb932fd0e6d53/qwen4_detector.py",
+          "sha256": "c2d6667ed07497bda43030ad7e5b971d5248dd36a1e95f85fa2d80c8f42c3e05",
+          "size": 7781,
+          "dir": "qwen4-35b-a3b-nvfp4"
+        },
+        {
+          "name": "tiktoken.model",
+          "url": "https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4/resolve/b5e5f103d0413640b83981af5b9cb932fd0e6d53/tiktoken.model",
+          "sha256": "0962a705e31bbe4a227efd28017240ad97378a5aeb16ea0fa0b818048dda7315",
+          "size": 4827458,
+          "dir": "qwen4-35b-a3b-nvfp4"
+        },
+        {
+          "name": "tokenization_qwen4.py",
+          "url": "https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4/resolve/b5e5f103d0413640b83981af5b9cb932fd0e6d53/tokenization_qwen4.py",
+          "sha256": "ce4252e2cbc736892abbb28b20270c3aa72246c42699367d926de1128e6eaa18",
+          "size": 14766,
+          "dir": "qwen4-35b-a3b-nvfp4"
+        },
+        {
+          "name": "chat_template.jinja",
+          "url": "https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4/resolve/b5e5f103d0413640b83981af5b9cb932fd0e6d53/tokenizer-compat/chat_template.jinja",
+          "sha256": "33d8fe1cbc49b3320af4afe54b00b9cb14dbf26745e2284fa601bbf46eb958e0",
+          "size": 11897,
+          "dir": "qwen4-35b-a3b-nvfp4/tokenizer-compat"
+        },
+        {
+          "name": "merges.txt",
+          "url": "https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4/resolve/b5e5f103d0413640b83981af5b9cb932fd0e6d53/tokenizer-compat/merges.txt",
+          "sha256": "c816d8f77053cf52c4e3f7eca130460b3f6cc72c1eac31bb0251db38a86a75dd",
+          "size": 3600846,
+          "dir": "qwen4-35b-a3b-nvfp4/tokenizer-compat"
+        },
+        {
+          "name": "tokenizer.json",
+          "url": "https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4/resolve/b5e5f103d0413640b83981af5b9cb932fd0e6d53/tokenizer-compat/tokenizer.json",
+          "sha256": "acfb8b5f1aefe5b6705cb33f4bd82e0525efcd6c26658f26a15397696983262e",
+          "size": 13305274,
+          "dir": "qwen4-35b-a3b-nvfp4/tokenizer-compat"
+        },
+        {
+          "name": "tokenizer_config.json",
+          "url": "https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4/resolve/b5e5f103d0413640b83981af5b9cb932fd0e6d53/tokenizer-compat/tokenizer_config.json",
+          "sha256": "316eca8075beddb07a7b31357de252d0a208b9e550d44ec723459e46c8dafda9",
+          "size": 8645,
+          "dir": "qwen4-35b-a3b-nvfp4/tokenizer-compat"
+        },
+        {
+          "name": "vocab.json",
+          "url": "https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4/resolve/b5e5f103d0413640b83981af5b9cb932fd0e6d53/tokenizer-compat/vocab.json",
+          "sha256": "af00aa80af1c7596b813f6f4123ffc70791aeafcf903f66dc5506cf8d93b7b42",
+          "size": 6970804,
+          "dir": "qwen4-35b-a3b-nvfp4/tokenizer-compat"
+        },
+        {
+          "name": "tokenizer_config.json",
+          "url": "https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4/resolve/b5e5f103d0413640b83981af5b9cb932fd0e6d53/tokenizer_config.json",
+          "sha256": "905ca410d792e6ac350c8b3047f49ea51ab5e9a2e83f054226a68cf458112d15",
+          "size": 7334,
+          "dir": "qwen4-35b-a3b-nvfp4"
+        },
+        {
+          "name": "video_preprocessor_config.json",
+          "url": "https://huggingface.co/RadixArk/Qwen4-35B-A3B-NVFP4/resolve/b5e5f103d0413640b83981af5b9cb932fd0e6d53/video_preprocessor_config.json",
+          "sha256": "c84e9c5e79d3d05b7cdd19362a03d9b41cc1cc1af4c41b7ddabe399c1628a85a",
+          "size": 471,
+          "dir": "qwen4-35b-a3b-nvfp4"
+        },
+        {
+          "name": "LICENSE",
+          "url": "https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2/resolve/162f0a55c9d0649a91eaf7d4514df15f6c5c95c8/LICENSE",
+          "sha256": "233865af62bb52d7674c43c1478f1744c9022aee9561085296fdfbc7d1b384ea",
+          "size": 11539,
+          "dir": "qwen4-dflash2"
+        },
+        {
+          "name": "config.json",
+          "url": "https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2/resolve/162f0a55c9d0649a91eaf7d4514df15f6c5c95c8/config.json",
+          "sha256": "62812584d0cb5a1824a8141d7996cd546a97df952fe785a8e6e0c07e96a0801f",
+          "size": 2072,
+          "dir": "qwen4-dflash2"
+        },
+        {
+          "name": "model.safetensors",
+          "url": "https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2/resolve/162f0a55c9d0649a91eaf7d4514df15f6c5c95c8/model.safetensors",
+          "sha256": "50dd263ecee4e8e8ec26c1a7c3d3b9630450305483c35cad2f4b60cb7ad3dc9d",
+          "size": 790326352,
+          "dir": "qwen4-dflash2"
+        }
+      ],
+      "concurrency": 8,
+      "serve": {
+        "command": [
+          "{var:engine_root}/bin/qwen4_live_server",
+          "--host",
+          "127.0.0.1",
+          "--port",
+          "{port}",
+          "--model-dir",
+          "{artifacts_dir}/qwen4-35b-a3b-nvfp4",
+          "--cubin",
+          "{var:engine_root}/lib/qwen4_sm120a.cubin",
+          "--dflash2-dir",
+          "{artifacts_dir}/qwen4-dflash2",
+          "--nvfp4-lm-head",
+          "--swizzle-nvfp4-scales"
+        ],
+        "env": {
+          "HOME": "{work_dir}"
+        },
+        "port": 0,
+        "health_url": "http://127.0.0.1:{port}/health",
+        "base_url": "http://127.0.0.1:{port}",
+        "startup_timeout": "30m"
+      }
+    }
+  }
+}

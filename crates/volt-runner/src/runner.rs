@@ -14,11 +14,13 @@ use tokio::task::JoinSet;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use crate::bundle;
-use crate::config::Config;
+use crate::bundle::{self, Manifest};
+use crate::catalog;
+use crate::config::{Config, Source};
 use crate::download;
 use crate::engine::{self, Engine};
 use crate::hub::{Hub, Item, Next, ResultMsg, Usage};
+use crate::preflight;
 use crate::reporter::{Counters, Reporter, RetryPolicy};
 use crate::telemetry::{kv_bool, kv_f64, kv_i64, kv_str, SpanGuard, Telemetry};
 use crate::terminate::{self, DeleteOutcome};
@@ -127,6 +129,8 @@ async fn wait_signal() {
 
 struct Shared {
     cfg: Arc<Config>,
+    /// Effective worker count (CONCURRENCY, or the catalog model's default).
+    concurrency: std::sync::atomic::AtomicUsize,
     runner_id: String,
     tel: Telemetry,
     hub: Hub,
@@ -268,6 +272,7 @@ pub async fn run(cfg: Config) -> i32 {
         tel.clone(),
     );
     let shared = Arc::new(Shared {
+        concurrency: std::sync::atomic::AtomicUsize::new(cfg.concurrency),
         cfg: cfg.clone(),
         runner_id: runner_id.clone(),
         tel: tel.clone(),
@@ -425,30 +430,16 @@ async fn pipeline(
         return EndReason::Failed(format!("cannot create work dir: {e}"));
     }
 
-    // Manifest + artifacts.
+    // Manifest (bundle) or plan (catalog + preflight), then artifacts.
     let mut dl = tel.span("download");
-    let (manifest, base) = match bundle::load(
-        client,
-        &cfg.bundle,
-        cfg.runner_token.expose(),
-        cfg.bundle_sha256.as_deref(),
-    )
-    .await
-    {
+    let (manifest, base, trusted_origins) = match obtain_manifest(s, client).await {
         Ok(v) => v,
         Err(e) => {
             dl.error(format!("{e:#}"));
-            return EndReason::Failed(format!("bundle: {e:#}"));
+            tracing::error!(target: "volt_runner", "{e:#}");
+            return EndReason::Failed(format!("{e:#}"));
         }
     };
-    // The bearer token is only sent to the hub's own origin(s), never to
-    // third-party artifact hosts.
-    let trusted_origins: Vec<url::Origin> = [Some(cfg.job_url.as_str()), Some(cfg.bundle.as_str())]
-        .into_iter()
-        .flatten()
-        .filter_map(|u| url::Url::parse(u).ok())
-        .map(|u| u.origin())
-        .collect();
     let mut paths: HashMap<String, PathBuf> = HashMap::new();
     for a in &manifest.artifacts {
         let url = match bundle::resolve_url(base.as_ref(), &a.url) {
@@ -459,25 +450,23 @@ async fn pipeline(
             .contains(&url.origin())
             .then(|| cfg.runner_token.expose());
         let mut span = tel.child("download.artifact", &dl);
-        span.attr(kv_str("artifact.name", a.name.clone()));
-        span.attr(kv_i64("artifact.size", a.size as i64));
-        let fetched = match download::fetch(
-            client,
-            url,
-            token,
-            a,
-            &artifacts_dir,
-            &s.prog.bytes_downloaded,
-        )
-        .await
-        {
-            Ok(f) => f,
-            Err(e) => {
-                span.error(format!("{e:#}"));
-                dl.error(format!("{e:#}"));
-                return EndReason::Failed(format!("download: {e:#}"));
-            }
+        span.attr(kv_str("artifact.name", a.key()));
+        let target_dir = match &a.dir {
+            Some(d) => artifacts_dir.join(d),
+            None => artifacts_dir.clone(),
         };
+        span.attr(kv_i64("artifact.size", a.size as i64));
+        let fetched =
+            match download::fetch(client, url, token, a, &target_dir, &s.prog.bytes_downloaded)
+                .await
+            {
+                Ok(f) => f,
+                Err(e) => {
+                    span.error(format!("{e:#}"));
+                    dl.error(format!("{e:#}"));
+                    return EndReason::Failed(format!("download: {e:#}"));
+                }
+            };
         span.attr(kv_bool("artifact.cached", fetched.cached));
         drop(span);
         let mut vspan = tel.child("verify", &dl);
@@ -494,7 +483,7 @@ async fn pipeline(
         };
         drop(vspan);
         let path = if let Some(kind) = &a.unpack {
-            let dest = artifacts_dir.join(format!("{}.d", a.name));
+            let dest = target_dir.join(format!("{}.d", a.name));
             let mut uspan = tel.child("unpack", &dl);
             uspan.attr(kv_str("artifact.name", a.name.clone()));
             if let Err(e) = download::unpack(path.clone(), kind.clone(), dest.clone()).await {
@@ -505,8 +494,8 @@ async fn pipeline(
         } else {
             path
         };
-        tracing::info!(target: "volt_runner", artifact = %a.name, path = %path.display(), "artifact ready");
-        paths.insert(a.name.clone(), path);
+        tracing::info!(target: "volt_runner", artifact = %a.key(), path = %path.display(), "artifact ready");
+        paths.insert(a.key(), path);
     }
     dl.attr(kv_i64(
         "bytes_downloaded",
@@ -547,7 +536,7 @@ async fn pipeline(
         .build()
         .expect("http client");
     let mut set = JoinSet::new();
-    for i in 0..cfg.concurrency {
+    for i in 0..s.concurrency.load(Ordering::Relaxed) {
         set.spawn(worker(
             i,
             s.clone(),
@@ -574,6 +563,100 @@ async fn pipeline(
                 Some(Ok(WorkerEnd::Idle)) => return EndReason::IdleTimeout,
                 Some(Err(e)) => return EndReason::Failed(format!("worker crashed: {e}")),
             }
+        }
+    }
+}
+
+/// Load the bundle manifest, or (catalog mode) run the preflight checks and
+/// plan the model. Returns the manifest, the base URL for relative artifact
+/// URLs, and the origins the bearer token may be sent to.
+async fn obtain_manifest(
+    s: &Arc<Shared>,
+    client: &reqwest::Client,
+) -> anyhow::Result<(Manifest, Option<url::Url>, Vec<url::Origin>)> {
+    let cfg = &s.cfg;
+    let job_origin = url::Url::parse(&cfg.job_url).ok().map(|u| u.origin());
+    match &cfg.source {
+        Source::Bundle { url, sha256 } => {
+            let (m, base) = bundle::load(client, url, cfg.runner_token.expose(), sha256.as_deref())
+                .await
+                .map_err(|e| e.context("bundle"))?;
+            // The bearer token is only sent to the hub's own origin(s), never
+            // to third-party artifact hosts.
+            let origins = [Some(cfg.job_url.as_str()), Some(url.as_str())]
+                .into_iter()
+                .flatten()
+                .filter_map(|u| url::Url::parse(u).ok())
+                .map(|u| u.origin())
+                .collect();
+            Ok((m, base, origins))
+        }
+        Source::Model {
+            model,
+            catalog: cat_src,
+            catalog_sha256,
+            fallback,
+            facts_file,
+        } => {
+            // The token goes to the catalog only when it is served by the hub.
+            let cat_origin = url::Url::parse(cat_src).ok().map(|u| u.origin());
+            let token = (cat_origin.is_some() && cat_origin == job_origin)
+                .then(|| cfg.runner_token.expose());
+            let cat = catalog::load(client, cat_src, token, catalog_sha256.as_deref())
+                .await
+                .map_err(|e| e.context("catalog"))?;
+            let mut span = s.tel.span("preflight");
+            span.attr(kv_str("model", model.clone()));
+            let libs = cat
+                .cublas
+                .as_ref()
+                .map(|c| c.libs.clone())
+                .unwrap_or_default();
+            let facts = match facts_file {
+                Some(p) => {
+                    tracing::warn!(target: "volt_runner", file = %p.display(), "PREFLIGHT_FACTS_FILE set: using recorded machine facts (testing only)");
+                    let text = tokio::fs::read_to_string(p).await?;
+                    serde_json::from_str::<preflight::Facts>(&text)?
+                }
+                None => {
+                    let wd = cfg.work_dir.clone();
+                    tokio::task::spawn_blocking(move || {
+                        preflight::gather(&preflight::SystemProbe, &wd, &libs)
+                    })
+                    .await?
+                    .map_err(|e| {
+                        span.error(format!("{e:#}"));
+                        e.context("preflight")
+                    })?
+                }
+            };
+            if let Some(g) = facts.gpus.first() {
+                tracing::info!(target: "volt_runner", gpu = %g.name, driver = %g.driver, compute_cap = %g.compute_cap,
+                    vram_mib = g.memory_total_mib, disk_free_gib = facts.disk_free_bytes >> 30,
+                    cublas_present = facts.cublas_present, "machine facts");
+            }
+            let ld = std::env::var("LD_LIBRARY_PATH").ok();
+            let p = catalog::plan(&cat, model, &facts, *fallback, ld.as_deref()).map_err(|e| {
+                span.error(format!("{e:#}"));
+                e.context("preflight")
+            })?;
+            for n in &p.notes {
+                tracing::warn!(target: "volt_runner", "{n}");
+            }
+            span.attr(kv_str("engine.build", p.build_id.clone()));
+            span.attr(kv_bool("engine.fallback", p.fallback_used));
+            span.attr(kv_bool("cublas.download", p.cublas_download));
+            tracing::info!(target: "volt_runner", model = %p.model, engine = %p.engine, version = %p.engine_version,
+                build = %p.build_id, fallback = p.fallback_used, cublas_download = p.cublas_download,
+                artifacts = p.manifest.artifacts.len(), disk_needed_gib = p.disk_needed >> 30,
+                "preflight passed: engine build {}{}", p.build_id, if p.fallback_used { " (fallback)" } else { "" });
+            if !cfg.concurrency_set {
+                if let Some(c) = p.concurrency {
+                    s.concurrency.store(c.clamp(1, 256), Ordering::Relaxed);
+                }
+            }
+            let origins = job_origin.into_iter().collect();
+            Ok((p.manifest, None, origins))
         }
     }
 }
@@ -688,10 +771,9 @@ async fn process_item(
     let duration = t0.elapsed();
     let usage = parse_usage(&output);
     let sha = hex::encode(Sha256::digest(output.as_bytes()));
-    let cost = s
-        .cfg
-        .hourly_price
-        .map(|p| p * duration.as_secs_f64() / 3600.0 / s.cfg.concurrency as f64);
+    let cost = s.cfg.hourly_price.map(|p| {
+        p * duration.as_secs_f64() / 3600.0 / s.concurrency.load(Ordering::Relaxed) as f64
+    });
     span.attr(kv_i64("engine.status", engine_status as i64));
     span.attr(kv_i64("usage.prompt_tokens", usage.prompt_tokens as i64));
     span.attr(kv_i64(

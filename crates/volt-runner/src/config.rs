@@ -50,13 +50,44 @@ pub enum WipeMode {
     None,
 }
 
+/// What to do when the CPU lacks the flags of the optimized engine build.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EngineFallback {
+    /// Use the catalog's fallback build (the official upstream archive).
+    Official,
+    /// Abort (preflight failure).
+    None,
+    /// Always use the fallback build, even on a capable CPU.
+    Always,
+}
+
+/// Where the engine and artifacts come from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Source {
+    /// A bundle manifest (v0.1 mode).
+    Bundle { url: String, sha256: Option<String> },
+    /// A model from the catalog.
+    Model {
+        model: String,
+        catalog: String,
+        catalog_sha256: Option<String>,
+        fallback: EngineFallback,
+        /// Test hook: read the preflight facts from this JSON file instead
+        /// of probing the machine.
+        facts_file: Option<PathBuf>,
+    },
+}
+
+/// Catalog used when `MODEL` is set and `CATALOG` is not.
+pub const DEFAULT_CATALOG: &str =
+    "https://github.com/matthiasg/voltage-gpu-runner/releases/latest/download/catalog.json";
+
 #[derive(Debug, Clone)]
 pub struct Config {
     pub job_url: String,
     pub runner_token: Secret,
     pub batch_id: String,
-    pub bundle: String,
-    pub bundle_sha256: Option<String>,
+    pub source: Source,
 
     pub otlp_endpoint: Option<String>,
     pub otlp_headers: Vec<(String, Secret)>,
@@ -81,6 +112,8 @@ pub struct Config {
     pub heartbeat_interval: Duration,
     pub item_timeout: Duration,
     pub concurrency: usize,
+    /// CONCURRENCY was given explicitly (otherwise a catalog model may set it).
+    pub concurrency_set: bool,
     pub work_dir: PathBuf,
     pub wipe_mode: WipeMode,
     pub hourly_price: Option<f64>,
@@ -268,12 +301,40 @@ impl Config {
         } else {
             PathBuf::from("volt-work")
         };
+        let source = match (v.get("BUNDLE"), v.get("MODEL")) {
+            (Some(_), Some(_)) => bail!("set either BUNDLE or MODEL, not both"),
+            (None, None) => bail!("required variable BUNDLE or MODEL is missing"),
+            (Some(url), None) => Source::Bundle {
+                url,
+                sha256: v.get("BUNDLE_SHA256").map(|s| s.to_ascii_lowercase()),
+            },
+            (None, Some(model)) => {
+                if !model
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+                {
+                    bail!("MODEL may only contain [A-Za-z0-9._-]");
+                }
+                let fallback = match v.get("ENGINE_FALLBACK").as_deref() {
+                    None | Some("official") => EngineFallback::Official,
+                    Some("none") => EngineFallback::None,
+                    Some("always") => EngineFallback::Always,
+                    Some(o) => bail!("unsupported ENGINE_FALLBACK {o:?} (official, none, always)"),
+                };
+                Source::Model {
+                    model,
+                    catalog: v.get("CATALOG").unwrap_or_else(|| DEFAULT_CATALOG.into()),
+                    catalog_sha256: v.get("CATALOG_SHA256").map(|s| s.to_ascii_lowercase()),
+                    fallback,
+                    facts_file: v.get("PREFLIGHT_FACTS_FILE").map(PathBuf::from),
+                }
+            }
+        };
         let cfg = Config {
             job_url,
             runner_token: Secret::new(v.req("RUNNER_TOKEN")?),
             batch_id,
-            bundle: v.req("BUNDLE")?,
-            bundle_sha256: v.get("BUNDLE_SHA256").map(|s| s.to_ascii_lowercase()),
+            source,
             otlp_endpoint: v
                 .get("OTEL_EXPORTER_OTLP_ENDPOINT")
                 .map(|s| s.trim_end_matches('/').to_string()),
@@ -302,6 +363,7 @@ impl Config {
             heartbeat_interval: v.dur("HEARTBEAT_INTERVAL", Duration::from_secs(60))?,
             item_timeout: v.dur("ITEM_TIMEOUT", Duration::from_secs(600))?,
             concurrency: v.num::<usize>("CONCURRENCY", 1)?.clamp(1, 256),
+            concurrency_set: v.get("CONCURRENCY").is_some(),
             work_dir: v.get("WORK_DIR").map(PathBuf::from).unwrap_or(default_work),
             wipe_mode,
             hourly_price,
@@ -365,6 +427,51 @@ mod tests {
         assert!(!c.dry_run);
         m.remove("RUNNER_TOKEN");
         assert!(Config::from_vars(&Vars::from_map(m)).is_err());
+    }
+
+    #[test]
+    fn model_source() {
+        let mut m = HashMap::new();
+        m.insert("JOB_URL".into(), "https://hub.example".into());
+        m.insert("RUNNER_TOKEN".into(), "t".into());
+        m.insert("BATCH_ID".into(), "b-1".into());
+        m.insert("MODEL".into(), "nano".into());
+        let c = Config::from_vars(&Vars::from_map(m.clone())).unwrap();
+        match &c.source {
+            Source::Model {
+                model,
+                catalog,
+                fallback,
+                ..
+            } => {
+                assert_eq!(model, "nano");
+                assert_eq!(catalog, DEFAULT_CATALOG);
+                assert_eq!(*fallback, EngineFallback::Official);
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(!c.concurrency_set);
+        let mut m2 = m.clone();
+        m2.insert("ENGINE_FALLBACK".into(), "none".into());
+        m2.insert("CONCURRENCY".into(), "3".into());
+        let c = Config::from_vars(&Vars::from_map(m2)).unwrap();
+        assert!(c.concurrency_set);
+        assert!(matches!(
+            c.source,
+            Source::Model {
+                fallback: EngineFallback::None,
+                ..
+            }
+        ));
+        let mut bad = m.clone();
+        bad.insert("ENGINE_FALLBACK".into(), "maybe".into());
+        assert!(Config::from_vars(&Vars::from_map(bad)).is_err());
+        let mut both = m.clone();
+        both.insert("BUNDLE".into(), "https://hub.example/b.json".into());
+        assert!(Config::from_vars(&Vars::from_map(both)).is_err());
+        let mut evil = m;
+        evil.insert("MODEL".into(), "../x".into());
+        assert!(Config::from_vars(&Vars::from_map(evil)).is_err());
     }
 
     #[test]

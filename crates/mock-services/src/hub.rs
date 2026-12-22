@@ -28,6 +28,8 @@ pub struct HubState {
     /// answer /next with 202 (nothing yet) forever
     pub always_wait: bool,
     pub next_calls: u64,
+    /// the `worker` field of every authorized /next call
+    pub next_workers: Vec<u64>,
     pub heartbeats: Vec<Value>,
     pub finals: Vec<Value>,
     pub unauthorized: u64,
@@ -68,13 +70,24 @@ fn authorized(st: &HubState, headers: &HeaderMap, batch: &str) -> bool {
         && batch == st.batch
 }
 
-async fn next(State(h): State<MockHub>, Path(batch): Path<String>, headers: HeaderMap) -> Response {
+async fn next(
+    State(h): State<MockHub>,
+    Path(batch): Path<String>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
     let mut st = h.state();
     if !authorized(&st, &headers, &batch) {
         st.unauthorized += 1;
         return StatusCode::UNAUTHORIZED.into_response();
     }
     st.next_calls += 1;
+    if let Some(w) = serde_json::from_slice::<Value>(&body)
+        .ok()
+        .and_then(|v| v["worker"].as_u64())
+    {
+        st.next_workers.push(w);
+    }
     if st.always_wait {
         return (StatusCode::ACCEPTED, [("retry-after", "0.2")]).into_response();
     }
