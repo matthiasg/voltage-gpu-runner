@@ -10,7 +10,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
 
-use crate::bundle::{render, EngineSpec};
+use crate::bundle::{render, render_value, EngineSpec};
 
 pub struct Engine {
     pub child: Child,
@@ -43,6 +43,24 @@ pub fn spawn(
     } else {
         spec.port
     };
+    // Generated files (engine config) first: the command may reference them.
+    let mut paths = paths.clone();
+    if !spec.files.is_empty() {
+        let dir = work_dir.join("engine-files");
+        std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+        for f in &spec.files {
+            paths.insert(format!("file:{}", f.name), dir.join(&f.name));
+        }
+        for f in &spec.files {
+            let v = render_value(&f.content, port, work_dir, artifacts_dir, &paths)
+                .with_context(|| format!("engine file {}", f.name))?;
+            let path = dir.join(&f.name);
+            std::fs::write(&path, serde_json::to_vec_pretty(&v)?)
+                .with_context(|| format!("writing {}", path.display()))?;
+            tracing::info!(target: "volt_runner", file = %path.display(), "engine file written");
+        }
+    }
+    let paths = &paths;
     let argv: Vec<String> = spec
         .command
         .iter()
@@ -68,6 +86,10 @@ pub fn spawn(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    // Own process group, so stop() also reaches the engine's children
+    // (e.g. a Python server that spawns the GPU process).
+    #[cfg(unix)]
+    cmd.process_group(0);
     for (k, v) in &spec.env {
         cmd.env(k, render(v, port, work_dir, artifacts_dir, paths)?);
     }
@@ -125,7 +147,31 @@ impl Engine {
         }
     }
 
+    /// SIGTERM to the engine's process group, SIGKILL after 15 s (unix);
+    /// plain kill elsewhere.
     pub async fn stop(&mut self) {
+        #[cfg(unix)]
+        if let Some(pid) = self.child.id() {
+            let pgid = pid as libc::pid_t;
+            // SAFETY: kill(2) with a negative pid signals our own child's
+            // process group; no memory is touched.
+            unsafe {
+                libc::kill(-pgid, libc::SIGTERM);
+            }
+            if tokio::time::timeout(Duration::from_secs(15), self.child.wait())
+                .await
+                .is_ok()
+            {
+                // the leader is gone; make sure no straggler keeps the GPU
+                unsafe {
+                    libc::kill(-pgid, libc::SIGKILL);
+                }
+                return;
+            }
+            unsafe {
+                libc::kill(-pgid, libc::SIGKILL);
+            }
+        }
         let _ = self.child.start_kill();
         let _ = tokio::time::timeout(Duration::from_secs(10), self.child.wait()).await;
     }

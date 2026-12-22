@@ -32,9 +32,34 @@ pub struct Artifact {
     pub size: u64,
     #[serde(default)]
     pub executable: bool,
-    /// `"tar"` or `"tar.gz"`: unpack into `WORK_DIR/artifacts/<name>.d/`.
+    /// `"tar"`, `"tar.gz"` or `"tar.xz"`: unpack into `WORK_DIR/artifacts/<name>.d/`.
     #[serde(default)]
     pub unpack: Option<String>,
+    /// Optional sub-directory of `WORK_DIR/artifacts` (`a/b`, segments
+    /// `[A-Za-z0-9._-]`). The artifact is then referenced as `{artifact:DIR/NAME}`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dir: Option<String>,
+}
+
+impl Artifact {
+    /// Placeholder key: `NAME`, or `DIR/NAME` when `dir` is set.
+    pub fn key(&self) -> String {
+        match &self.dir {
+            Some(d) => format!("{d}/{}", self.name),
+            None => self.name.clone(),
+        }
+    }
+}
+
+/// A file the runner writes before starting the engine (e.g. the engine's
+/// own config). String values in `content` are rendered like the command;
+/// a string that is exactly `"{port}"` becomes a JSON number.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EngineFile {
+    /// File name under `WORK_DIR/engine-files/`, `[A-Za-z0-9._-]` only.
+    pub name: String,
+    /// JSON content (written pretty-printed).
+    pub content: serde_json::Value,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -55,6 +80,10 @@ pub struct EngineSpec {
     /// Time allowed from spawn to healthy, humantime ("15m"). Default 20m.
     #[serde(default)]
     pub startup_timeout: Option<String>,
+    /// Files written to `WORK_DIR/engine-files/` before the engine starts;
+    /// referenced as `{file:NAME}`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<EngineFile>,
 }
 
 pub fn validate_name(name: &str) -> Result<()> {
@@ -70,6 +99,17 @@ pub fn validate_name(name: &str) -> Result<()> {
     Ok(())
 }
 
+/// Validate a relative directory: one or more `/`-separated valid names.
+pub fn validate_dir(dir: &str) -> Result<()> {
+    if dir.is_empty() {
+        bail!("empty artifact dir");
+    }
+    for seg in dir.split('/') {
+        validate_name(seg).map_err(|_| anyhow!("invalid artifact dir {dir:?}"))?;
+    }
+    Ok(())
+}
+
 impl Manifest {
     pub fn validate(&self) -> Result<()> {
         if self.schema != 1 {
@@ -78,19 +118,29 @@ impl Manifest {
         let mut seen = std::collections::HashSet::new();
         for a in &self.artifacts {
             validate_name(&a.name)?;
-            if !seen.insert(a.name.as_str()) {
-                bail!("duplicate artifact name {}", a.name);
+            if let Some(d) = &a.dir {
+                validate_dir(d)?;
+            }
+            if !seen.insert(a.key()) {
+                bail!("duplicate artifact name {}", a.key());
             }
             if a.sha256.len() != 64 || !a.sha256.chars().all(|c| c.is_ascii_hexdigit()) {
                 bail!("artifact {}: sha256 must be 64 hex chars", a.name);
             }
             match a.unpack.as_deref() {
-                None | Some("tar") | Some("tar.gz") => {}
+                None | Some("tar") | Some("tar.gz") | Some("tar.xz") => {}
                 Some(o) => bail!("artifact {}: unsupported unpack {o:?}", a.name),
             }
         }
         if self.engine.command.is_empty() {
             bail!("engine.command is empty");
+        }
+        let mut files = std::collections::HashSet::new();
+        for f in &self.engine.files {
+            validate_name(&f.name)?;
+            if !files.insert(f.name.as_str()) {
+                bail!("duplicate engine file {}", f.name);
+            }
         }
         Ok(())
     }
@@ -183,6 +233,12 @@ pub fn render(
                     .display()
                     .to_string()
             }
+            // Generated engine files live in the same map under "file:NAME".
+            k if k.starts_with("file:") => paths
+                .get(k)
+                .ok_or_else(|| anyhow!("template references unknown file {:?}", &k[5..]))?
+                .display()
+                .to_string(),
             other => bail!("unknown placeholder {{{other}}} in template"),
         };
         out.push_str(&val);
@@ -190,6 +246,38 @@ pub fn render(
     }
     out.push_str(rest);
     Ok(out)
+}
+
+/// Render every string inside a JSON value. A string that is exactly
+/// `"{port}"` becomes a number, so engine configs get a numeric port.
+pub fn render_value(
+    v: &serde_json::Value,
+    port: u16,
+    work_dir: &Path,
+    artifacts_dir: &Path,
+    paths: &HashMap<String, PathBuf>,
+) -> Result<serde_json::Value> {
+    use serde_json::Value;
+    Ok(match v {
+        Value::String(s) if s == "{port}" => Value::from(port),
+        Value::String(s) => Value::String(render(s, port, work_dir, artifacts_dir, paths)?),
+        Value::Array(a) => Value::Array(
+            a.iter()
+                .map(|x| render_value(x, port, work_dir, artifacts_dir, paths))
+                .collect::<Result<_>>()?,
+        ),
+        Value::Object(o) => {
+            let mut out = serde_json::Map::new();
+            for (k, x) in o {
+                out.insert(
+                    k.clone(),
+                    render_value(x, port, work_dir, artifacts_dir, paths)?,
+                );
+            }
+            Value::Object(out)
+        }
+        other => other.clone(),
+    })
 }
 
 #[cfg(test)]
@@ -215,6 +303,40 @@ mod tests {
         assert!(render("{artifact:nope}", 1, Path::new("/"), Path::new("/"), &p).is_err());
         assert!(render("{bogus}", 1, Path::new("/"), Path::new("/"), &p).is_err());
         assert!(render("{port", 1, Path::new("/"), Path::new("/"), &p).is_err());
+    }
+
+    #[test]
+    fn render_files_and_json() {
+        let mut p = HashMap::new();
+        p.insert("w.bin".to_string(), PathBuf::from("/w/artifacts/w.bin"));
+        p.insert(
+            "file:cfg.json".to_string(),
+            PathBuf::from("/w/engine-files/cfg.json"),
+        );
+        let s = render(
+            "--config {file:cfg.json}",
+            1,
+            Path::new("/w"),
+            Path::new("/w/artifacts"),
+            &p,
+        )
+        .unwrap();
+        assert_eq!(s, "--config /w/engine-files/cfg.json");
+        assert!(render("{file:nope}", 1, Path::new("/"), Path::new("/"), &p).is_err());
+        let v = serde_json::json!({"server": {"port": "{port}", "host": "127.0.0.1"},
+            "models": [{"model": "{artifact:w.bin}", "kv": "int8", "max": 8}]});
+        let r = render_value(&v, 8123, Path::new("/w"), Path::new("/w/artifacts"), &p).unwrap();
+        assert_eq!(r["server"]["port"], serde_json::json!(8123));
+        assert_eq!(r["models"][0]["model"], "/w/artifacts/w.bin");
+        assert_eq!(r["models"][0]["max"], 8);
+    }
+
+    #[test]
+    fn dirs() {
+        assert!(validate_dir("qwen/tokenizer-compat").is_ok());
+        assert!(validate_dir("a/../b").is_err());
+        assert!(validate_dir("/abs").is_err());
+        assert!(validate_dir("").is_err());
     }
 
     #[test]

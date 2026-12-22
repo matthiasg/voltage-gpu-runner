@@ -1,5 +1,8 @@
 //! Mock OpenAI-compatible engine used by the integration tests.
-//! `mock-engine --port N --model PATH [--host 127.0.0.1] [--startup-delay-ms N]`
+//! `mock-engine --port N --model PATH [--host 127.0.0.1] [--startup-delay-ms N] [--config FILE]`
+//!
+//! With `--config` it reads a JSON file and requires `server.port` to be the
+//! number given with `--port` (checks the runner's engine-file rendering).
 
 use clap::Parser;
 
@@ -13,6 +16,8 @@ struct Args {
     model: std::path::PathBuf,
     #[arg(long, default_value_t = 0)]
     startup_delay_ms: u64,
+    #[arg(long)]
+    config: Option<std::path::PathBuf>,
 }
 
 #[tokio::main]
@@ -25,6 +30,30 @@ async fn main() {
             std::process::exit(1);
         }
     };
+    if let Some(c) = &a.config {
+        let v: serde_json::Value = match std::fs::read(c)
+            .map_err(|e| e.to_string())
+            .and_then(|b| serde_json::from_slice(&b).map_err(|e| e.to_string()))
+        {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("mock-engine: bad config {}: {e}", c.display());
+                std::process::exit(1);
+            }
+        };
+        if v["server"]["port"].as_u64() != Some(a.port as u64) {
+            eprintln!(
+                "mock-engine: config port {} != --port {}",
+                v["server"]["port"], a.port
+            );
+            std::process::exit(1);
+        }
+        println!("mock-engine: config ok: {v}");
+    }
+    println!(
+        "mock-engine: LD_LIBRARY_PATH={}",
+        std::env::var("LD_LIBRARY_PATH").unwrap_or_default()
+    );
     println!(
         "mock-engine: loading model {} ({} bytes)",
         a.model.display(),

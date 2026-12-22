@@ -63,6 +63,9 @@ pub async fn fetch(
     dir: &Path,
     bytes_counter: &Arc<AtomicU64>,
 ) -> Result<Fetched> {
+    tokio::fs::create_dir_all(dir)
+        .await
+        .with_context(|| format!("creating {}", dir.display()))?;
     let final_path = dir.join(&a.name);
     let part_path = dir.join(format!("{}.part", a.name));
     let expected = a.sha256.to_ascii_lowercase();
@@ -185,29 +188,94 @@ pub async fn verify_and_commit(f: &Fetched, a: &Artifact) -> Result<PathBuf> {
     Ok(f.final_path.clone())
 }
 
-/// Unpack a verified tar / tar.gz archive into `dest` (blocking work on a
-/// worker thread). The `tar` crate refuses entries that escape `dest`.
+/// Unpack a verified tar / tar.gz / tar.xz archive into `dest` (blocking
+/// work on a worker thread). The `tar` crate refuses entries that escape
+/// `dest`. `tar.xz` is first decompressed (pure Rust) into a temporary
+/// `.tar` next to the archive, which is deleted afterwards.
 pub async fn unpack(archive: PathBuf, kind: String, dest: PathBuf) -> Result<()> {
     tokio::task::spawn_blocking(move || -> Result<()> {
         if dest.exists() {
             std::fs::remove_dir_all(&dest)?;
         }
         std::fs::create_dir_all(&dest)?;
-        let f = std::fs::File::open(&archive)?;
+        let mut tmp_tar: Option<PathBuf> = None;
         let reader: Box<dyn std::io::Read> = match kind.as_str() {
-            "tar.gz" => Box::new(flate2::read::GzDecoder::new(f)),
-            "tar" => Box::new(f),
+            "tar.gz" => Box::new(flate2::read::GzDecoder::new(std::fs::File::open(&archive)?)),
+            "tar" => Box::new(std::fs::File::open(&archive)?),
+            "tar.xz" => {
+                let tmp = archive.with_extension("xz-unpacked.tar");
+                {
+                    let mut input =
+                        std::io::BufReader::with_capacity(1 << 20, std::fs::File::open(&archive)?);
+                    let mut out =
+                        std::io::BufWriter::with_capacity(1 << 20, std::fs::File::create(&tmp)?);
+                    lzma_rs::xz_decompress(&mut input, &mut out)
+                        .map_err(|e| anyhow::anyhow!("xz decompression failed: {e:?}"))?;
+                    std::io::Write::flush(&mut out)?;
+                }
+                tmp_tar = Some(tmp.clone());
+                Box::new(std::fs::File::open(&tmp)?)
+            }
             other => bail!("unsupported unpack {other}"),
         };
-        let mut ar = tar::Archive::new(reader);
-        ar.set_preserve_permissions(true);
-        for entry in ar.entries()? {
-            let mut entry = entry?;
-            if !entry.unpack_in(&dest)? {
-                bail!("archive entry escapes destination: {:?}", entry.path()?);
+        let res = (|| -> Result<()> {
+            let mut ar = tar::Archive::new(reader);
+            ar.set_preserve_permissions(true);
+            for entry in ar.entries()? {
+                let mut entry = entry?;
+                if !entry.unpack_in(&dest)? {
+                    bail!("archive entry escapes destination: {:?}", entry.path()?);
+                }
             }
+            Ok(())
+        })();
+        if let Some(t) = tmp_tar {
+            let _ = std::fs::remove_file(t);
         }
-        Ok(())
+        res
     })
     .await?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tar_bytes() -> Vec<u8> {
+        let mut b = tar::Builder::new(Vec::new());
+        let data = b"lib-bytes";
+        let mut h = tar::Header::new_gnu();
+        h.set_size(data.len() as u64);
+        h.set_mode(0o755);
+        h.set_cksum();
+        b.append_data(&mut h, "pkg/lib/libx.so.13", &data[..])
+            .unwrap();
+        b.into_inner().unwrap()
+    }
+
+    #[tokio::test]
+    async fn unpack_tar_xz() {
+        let dir = std::env::temp_dir().join(format!("vr-xz-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut xz = Vec::new();
+        lzma_rs::xz_compress(&mut &tar_bytes()[..], &mut xz).unwrap();
+        let archive = dir.join("pkg.tar.xz");
+        std::fs::write(&archive, &xz).unwrap();
+        let dest = dir.join("pkg.tar.xz.d");
+        unpack(archive.clone(), "tar.xz".into(), dest.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read(dest.join("pkg/lib/libx.so.13")).unwrap(),
+            b"lib-bytes"
+        );
+        // the temporary .tar is gone, the archive stays
+        let left: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(left.len(), 2, "{left:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -18,6 +18,7 @@ clap.workspace = true
 flate2.workspace = true
 futures-util.workspace = true
 hex.workspace = true
+lzma-rs.workspace = true
 humantime.workspace = true
 opentelemetry-proto.workspace = true
 prost.workspace = true
@@ -33,6 +34,9 @@ tokio-util.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 url.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
 
 [dev-dependencies]
 mock-services = { path = "../mock-services" }
